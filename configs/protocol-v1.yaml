@@ -1,0 +1,56 @@
+# Step A — experimental protocol, committed BEFORE any module writes an artifact.
+# weather-kd-data copies the commit id of this file into data-v1/release.json (release.protocol_commit).
+# Any change after results exist requires a new protocol version (protocol-v2.yaml), never an edit.
+protocol: weather-kd-protocol-v1
+
+architecture:
+  teacher_family: ultralytics-yolo11            # T_all/T_rain/T_fog/T_snow share arch, resolution, class map
+  teacher_arch: yolo11l
+  student_family: fcos-style anchor-free, mobilenet_v3_large + FPN(P3-P5), ImageNet init
+  input_resolution: 640                         # letterbox640-v1, pad 114
+class_map: bdd10-v1                             # pedestrian, rider, car, truck, bus, train, motorcycle, bicycle, traffic light, traffic sign
+acdc_eval_classes: 8                            # mapping stored once in data-v1/class_map.json
+teachers: [T_all, T_rain, T_fog, T_snow]        # T_snow optional; drop it here (new protocol version) if not trained
+
+datasets:
+  source: doancuavahk/weather-kd-bdd100k-acdc   # revision pinned in experiment configs
+  splits: "BDD train -> train/val by source video (10%); BDD val -> locked test; ACDC fog -> external test only"
+  target_release: data-v1
+
+weather_label_policy: |
+  Multi-hot [rain, fog, snow], -1 = unknown (masked). Real BDD tags: clear/partly cloudy -> [0,0,0];
+  overcast -> [0,?,0]; rainy -> [1,?,?]; snowy -> [?,?,1]; foggy -> [?,1,?]; undefined -> excluded from
+  controlled subsets. Synthetic fog [0,1,0]; real rain + synthetic fog [1,1,0].
+fog:
+  recipe_version: depth-fog-v1
+  model: depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
+  visibility_bins_m: {light: [250, 400], medium: [120, 250], dense: [60, 120]}
+  contrast_threshold: 0.02
+
+baselines:
+  E0: none
+  E1: single          # T_all, fixed now (before any test evaluation)
+  E2: equal
+  E3: weather
+  E4: reliability
+  E5: combined
+fog_ablation: [none, random, depth]             # with distill mode 'none', same source images and budget
+
+metrics:
+  detection: [mAP50, mAP50_95, precision, recall, per_weather_recall]
+  efficiency: [params, model_size_mb, latency_ms, fps, peak_inference_memory_mb]
+  weather_encoder: [per_label_precision, per_label_recall, per_label_f1, macro_f1, mAP, exact_match_mixed]
+  gate: [mean_alpha_per_teacher, per_weather_mean_alpha, selection_histogram, entropy, collapse_fraction]
+  evaluator: wkd_data.metrics (COCO-style, 101-point, IoU .50:.95, maxDets 100)
+  operating_point_score: 0.25
+
+seeds:
+  screening: [2027]
+  repeat_modes: [none, equal, combined]
+  repeat_seeds: [2027, 2028, 2029]
+
+model_selection: student_val mAP50_95 only; no test or ACDC data is used for selection, calibration or tuning
+
+hardware_record:                                # stored in every run's release.json["runtime"] and in latency_memory_modelsize.csv
+  fields: [python, platform, torch, cuda_version, gpu, packages]
+  benchmark: {batch: 1, warmup: 20, iters: 200, includes_postprocess: true, precision: fp32}

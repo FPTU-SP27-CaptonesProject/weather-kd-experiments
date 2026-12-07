@@ -1,0 +1,97 @@
+# Step A (v2) — experimental protocol, committed BEFORE any v2 module writes an artifact.
+# weather-kd-data copies the commit id of this file into data-v2/release.json (release.protocol_commit).
+# protocol-v1.yaml is kept unchanged for provenance. Any change after v2 results exist requires protocol-v3.
+protocol: weather-kd-protocol-v2
+supersedes: weather-kd-protocol-v1
+
+architecture:
+  teacher_family: ultralytics-yolo26
+  teacher_arch: yolo26l
+  student_family: ultralytics-yolo26
+  primary_student_arch: yolo26s
+  student_capacity_ablation_arch: yolo26n
+  input_resolution: 640                       # letterbox640-v1, pad 114
+  inference_protocol: yolo26-end2end-topk-v1  # one2one head, no NMS, top-k by max class score (teachers + students)
+
+teachers: [T_rain, T_fog, T_snow]             # exactly three specialists, no universal T_all
+weather_labels: [rain, fog, snow]
+class_map: bdd10-v1                           # pedestrian, rider, car, truck, bus, train, motorcycle, bicycle, traffic light, traffic sign
+acdc_eval_classes: 8
+
+datasets:
+  raw_repo_id: doancuavahk/weather-kd-bdd100k-acdc               # read-only input
+  raw_revision: "<raw-commit-sha>"                               # must contain bdd100k_det_20_labels_trainval.zip
+  processed_repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed   # write-only output
+  target_release: data-v2
+  boxes: bdd100k-detection-2020                                  # joined with the weather metadata by filename
+  splits: "BDD train -> train/val by source video (10%); BDD val -> locked test; ACDC fog -> external test only"
+
+split_policy:
+  clear_weather: [clear, partly cloudy, overcast]
+  clear_a: fog_teacher_only                   # synthetic-fog sources for T_fog only
+  clear_b: student_only                       # student + weather classifier only
+  undefined: ood_test_only                    # undefined_weather_ood_test, reported separately, never selected on
+  partition_unit: source_video
+
+weather_label_policy: |
+  Multi-hot [rain, fog, snow], -1 = unknown (masked). Real BDD: clear/partly cloudy -> [0,0,0]; overcast -> [0,?,0];
+  rainy -> [1,?,?]; snowy -> [?,?,1]; foggy -> [?,1,?]; undefined -> OOD test only. Synthetic fog [0,1,0];
+  real rain + synthetic fog [1,1,0].
+
+fog:
+  recipe_version: depth-fog-v1
+  model: depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
+  model_revision: "<depth-model-commit-sha>"
+  visibility_bins_m: {light: [250, 400], medium: [120, 250], dense: [60, 120]}
+  contrast_threshold: 0.02
+  ablation_variants: [none, random, depth]    # all built OFFLINE by Module 1; Module 4 synthesises nothing
+
+gate:
+  no_kd_mechanism: lambda_kd                  # L = L_yolo + w * lambda_kd * sum_k alpha_k L_kd_k
+  alpha_teachers: [T_rain, T_fog, T_snow]
+  lambda_target: {clear: 0.0, adverse: 1.0}
+
+student_augmentation: [hflip]                 # applied identically to GT and cached teacher boxes
+
+baselines:                                    # primary matrix, YOLO26s
+  E0: none
+  E1: single          # pre-registered specialist (distill.single_teacher), fixed before any test evaluation
+  E2: equal
+  E3: weather
+  E4: reliability
+  E5: combined
+capacity_ablation:                            # YOLO26n
+  N0: none
+  N2: equal
+  N5: combined
+fog_ablation: {F0: none, F1: random, F2: depth}   # distill mode none, same source ids and image counts
+
+seeds:
+  screening: [2027]
+  repeat_modes: [none, equal, combined]
+  repeat_seeds: [2027, 2028, 2029]
+
+pinned_versions:
+  ultralytics: 8.4.228
+  pretrained_weights_sha256:
+    yolo26l.pt: "<yolo26l.pt-sha256>"
+    yolo26s.pt: "<yolo26s.pt-sha256>"
+    yolo26n.pt: "<yolo26n.pt-sha256>"
+
+evaluation:
+  manifests: [bdd_test, synthetic_fog_test, mixed_weather_test, acdc_fog_eval_8class, bdd_foggy_val_sanity]
+  ood_manifest: undefined_weather_ood_test    # separate table; never averaged with per-weather results
+
+metrics:
+  detection: [mAP50, mAP50_95, precision, recall, per_weather_recall]
+  efficiency: [params, model_size_mb, latency_ms, fps, peak_inference_memory_mb]
+  weather_encoder: [per_label_precision, per_label_recall, per_label_f1, macro_f1, mAP, exact_match_mixed]
+  gate: [mean_alpha_per_teacher, per_weather_mean_alpha, mean_lambda_kd_per_weather, selection_histogram, entropy, collapse_fraction]
+  evaluator: wkd_data.metrics (COCO-style, 101-point, IoU .50:.95, maxDets 100)
+  operating_point_score: 0.25
+
+model_selection: student_val_mAP50_95_only    # no test / ACDC / OOD data for selection, calibration or tuning
+
+hardware_record:
+  fields: [python, platform, torch, cuda_version, gpu, packages]
+  benchmark: {batch: 1, warmup: 20, iters: 200, includes_postprocess: true, precision: fp32}

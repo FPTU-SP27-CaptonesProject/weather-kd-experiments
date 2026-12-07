@@ -1,0 +1,3 @@
+# Sibling repositories, pinned. Set WKD_GITHUB_ORG and WKD_DISTILL_COMMIT (= code.distill_commit in the config).
+weather-kd-data @ git+https://github.com/${WKD_GITHUB_ORG}/weather-kd-data.git@v4.0.0
+weather-kd-distill @ git+https://github.com/${WKD_GITHUB_ORG}/weather-kd-distill.git@${WKD_DISTILL_COMMIT}

@@ -1,0 +1,91 @@
+# Module 5 — full v4 experiment matrix (protocol-v4). Every input is pinned; run validate_inputs.py first.
+project: weather-kd-v4
+protocol: protocol-v4.yaml
+seed: 2027
+
+data:
+  repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed
+  revision: "<data-v4-commit-sha>"
+  release_path: releases/data-v4
+  local_dir: null
+
+models:
+  teachers_repo_id: <HF_ORG>/weather-kd-teachers
+  teachers_revision: "<teachers-v4-commit-sha>"
+  teachers_path: teachers-v4
+  teachers_local_dir: null
+  weather_repo_id: <HF_ORG>/weather-kd-weather-encoder
+  weather_revision: "<weather-v4-commit-sha>"
+  weather_path: weather-v4
+  weather_local_dir: null
+  allow_unpinned: false
+
+code:
+  distill_commit: "<weather-kd-distill-commit-sha>"   # pip install weather-kd-distill @ git+...@<sha>
+
+detection:
+  class_map: bdd10-v1
+  input_size: 640
+
+output:
+  path: work/experiment-v4
+  results_repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed   # dataset repo: artifacts/experiments/experiment-v4
+  results_path: artifacts/experiments/experiment-v4
+  students_repo_id: <HF_ORG>/weather-kd-students                   # model repo for checkpoints
+  students_path: experiment-v4
+
+# Identical training budget for every run. Only declared fields vary:
+#   distill.mode, distill.mixed_weather (+ train manifest), seed, student.arch (+ its weight SHA) for N runs,
+#   distill.fog_variant (+ train manifest) for F runs.
+base:
+  artifact_version: v4
+  manifests: {train: student_train, val: student_val}
+  student: {family: ultralytics-yolo26, arch: yolo26s.pt, pretrained_weights_sha256: "<yolo26s.pt-sha256>",
+            input_size: 640, loss_gains: {box: 7.5, cls: 0.5, dfl: 1.5}, conf_min: 0.05, max_det: 100}
+  train: {device: auto, epochs: 40, batch_size: 16, eval_batch_size: 16, workers: 8, optimizer: sgd, lr: 0.01,
+          momentum: 0.937, weight_decay: 0.0005, warmup_iters: 1000, min_lr_ratio: 0.01, amp: true, ema: true,
+          grad_clip: 10.0, augment: {hflip: 0.5}, eval_interval: 1}
+  distill: {mode: none, teachers: [T_benign, T_rain, T_fog, T_snow], fog_variant: depth, mixed_weather: true,
+            kd_weight: 1.0, kd_branches: [one2many, one2one], temperature: 2.0, box_weight: 1.0, teacher_min_score: 0.05}
+  gate: {hidden: 32, temperature: 1.0, floor: 0.02, lr: 0.001, loss_weight: 1.0, lambda_loss_weight: 1.0,
+         utility_temperature: 0.1, utility_conf: 0.25, entropy_weight: 0.0,
+         collapse_alpha: 0.9, collapse_frac: 0.95, collapse_action: warn, collapse_reason: null}
+
+students:
+  primary: {arch: yolo26s.pt, pretrained_weights_sha256: "<yolo26s.pt-sha256>"}
+  capacity_ablation: {arch: yolo26n.pt, pretrained_weights_sha256: "<yolo26n.pt-sha256>"}
+
+experiments:
+  baselines:                                       # YOLO26s
+    E0: {mode: none, mixed_weather: false}         # no mix, no KD (student_train_nomix)
+    E1: none                                       # mix, no KD
+    E2: equal                                      # equal 4-teacher KD
+    E3: weather                                    # weather-only gate
+    E4: reliability                                # reliability-only gate
+    E5: combined                                   # weather + reliability gate
+    E6: oracle                                     # oracle weather + reliability
+  diagnostic: [E6]                                 # diagnostic only, never the headline result
+  capacity_ablation:                               # YOLO26n
+    N0: {mode: none, mixed_weather: false}
+    N2: equal
+    N5: combined
+  seeds: [2027]
+  repeat_key_experiments: [E0, E2, E5]
+  repeat_seeds: [2027, 2028, 2029]
+  fog_ablation: {F0: none, F1: random, F2: depth}  # YOLO26s, mode none; F2 is identical to E1 and reuses it
+  fog_ablation_mode: none
+
+evaluation:
+  manifests: [bdd_test, bdd_real_fog_test, synthetic_rain_fog_test, synthetic_snow_fog_test]
+  optional_manifests: [acdc_fog_test]             # evaluated only when the data release built it
+  ood_manifest: undefined_weather_ood_test        # evaluated last, written to metrics_ood.csv only
+  pr_score_threshold: 0.25
+  gate_analysis_manifests: []                     # needs teacher + weather caches of that manifest
+  benchmark: {device: auto, batch: 1, warmup: 20, iters: 200, half: false}
+
+# External baselines (methods from other papers). NOT runnable: no adapter, config or protocol-comparable
+# evaluation exists in this repository yet. `run_matrix.py --plan external-baselines` only prints this table.
+external_baselines:
+  X1: {name: TBD, status: not_runnable, reason: "no adapter/config/evaluation script yet"}
+  X2: {name: TBD, status: not_runnable, reason: "no adapter/config/evaluation script yet"}
+  X3: {name: TBD, status: not_runnable, reason: "no adapter/config/evaluation script yet"}

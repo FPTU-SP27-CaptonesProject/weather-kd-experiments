@@ -1,0 +1,120 @@
+# Step A (v4) — experimental protocol, committed BEFORE any v4 module writes an artifact.
+# weather-kd-data copies the commit id of this file into data-v4/release.json (release.protocol_commit).
+# protocol-v1/v2/v3.yaml are kept unchanged for provenance.
+protocol: weather-kd-protocol-v4
+supersedes: weather-kd-protocol-v3
+
+architecture:
+  teacher_family: ultralytics-yolo26
+  teacher_arch: yolo26l
+  student_family: ultralytics-yolo26
+  primary_student_arch: yolo26s
+  student_capacity_ablation_arch: yolo26n
+  input_resolution: 640                       # letterbox640-v1, pad 114
+  inference_protocol: yolo26-end2end-topk-v1  # one2one head, no NMS, top-k by max class score (teachers + students)
+
+teachers: [T_benign, T_rain, T_fog, T_snow]   # exactly four single-condition teachers, no universal teacher
+weather_labels: [benign, rain, fog, snow]     # WeatherNet multi-label order (BCEWithLogits, no undefined)
+class_map: bdd10-v1                           # pedestrian, rider, car, truck, bus, train, motorcycle, bicycle, traffic light, traffic sign
+
+datasets:
+  raw_repo_id: doancuavahk/weather-kd-bdd100k-acdc               # read-only input
+  raw_revision: "<raw-commit-sha>"
+  raw_files: [bdd100k_images_100k.zip, bdd100k_labels_images_train.json, bdd100k_labels_images_val.json]
+  optional_raw_files: [acdc_images_zip, acdc_annotations_zip]    # ACDC fog, evaluation only (acdc_fog_test.enabled)
+  processed_repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed   # write-only output
+  target_release: data-v4
+  annotation_source: bdd100k_labels_images_json                  # metadata + box2d from the same JSON record
+  external_detection_archive_required: false
+  splits: "BDD train -> train/val by source video (10%); BDD val -> locked test; frozen before any synthesis"
+
+weather_protocol:
+  benign: [clear, partly cloudy, overcast]
+  rain: [rainy]
+  fog: [foggy]
+  snow: [snowy]
+  undefined: ood_test_only                    # undefined_weather_ood_test, reported separately, never selected on
+  missing_or_other: excluded
+
+split_policy:
+  partition_unit: source_video
+  pools: [benign_teacher_source, benign_student_source, clear_fog_teacher_source, clear_fog_student_source,
+          rain_teacher_source, rain_student_source, raw_fog_teacher_source, raw_fog_student_source,
+          snow_teacher_source, snow_student_source]
+  teacher_student_disjoint_per_condition: true
+  descendants_inherit_parent_pool_branch_split: true
+  mixed_weather: student_and_weathernet_only  # rain+fog, snow+fog never train a teacher
+
+teacher_data:
+  T_benign: "benign_teacher_source, stratified over clear / partly cloudy / overcast"
+  T_rain: rain_teacher_source
+  T_fog: "raw_fog_teacher_source first, depth fog of clear_fog_teacher_source fills the quota"
+  T_snow: snow_teacher_source
+  quota: equal_min_available
+
+fog:
+  recipe_version: depth-fog-v1
+  model: depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
+  model_revision: "<depth-model-commit-sha>"
+  visibility_bins_m: {light: [250, 400], medium: [120, 250], dense: [60, 120]}
+  contrast_threshold: 0.02
+  ablation_variants: [none, random, depth]    # all built OFFLINE by Module 1; Module 4 synthesises nothing
+
+gate:
+  routing: soft_only                          # alpha = softmax over the four teachers, never a hard selection
+  alpha_teachers: [T_benign, T_rain, T_fog, T_snow]
+  inputs: [p_weather, teacher_reliability]    # both stop-gradient (cached)
+  lambda_kd: sigmoid                          # L = L_det + w * lambda_kd * sum_k alpha_k L_KD,k
+  supervision: teacher_utility                # alpha: KL to softmax(u/tau); lambda_kd: BCE to max_k u_k
+  trainable: [student, gate]                  # teachers and WeatherNet frozen
+
+student_augmentation: [hflip]                 # applied identically to GT and cached teacher boxes
+
+baselines:                                    # primary matrix, YOLO26s
+  E0: {mode: none, mixed_weather: false}      # no mix, no KD (student_train_nomix)
+  E1: none                                    # mix, no KD
+  E2: equal                                   # equal 4-teacher KD
+  E3: weather                                 # weather-only gate
+  E4: reliability                             # reliability-only gate
+  E5: combined                                # weather + reliability gate (main method)
+  E6: oracle                                  # oracle weather (manifest multi-hot) + reliability
+diagnostic: [E6]                              # never reported as the headline result
+capacity_ablation:                            # YOLO26n
+  N0: {mode: none, mixed_weather: false}
+  N2: equal
+  N5: combined
+fog_ablation: {F0: none, F1: random, F2: depth}   # distill mode none, mixed weather on, same parents and counts
+
+seeds:
+  screening: [2027]
+  repeat_experiments: [E0, E2, E5]
+  repeat_seeds: [2027, 2028, 2029]
+
+pinned_versions:
+  ultralytics: 8.4.228
+  pretrained_weights_sha256:
+    yolo26l.pt: "<yolo26l.pt-sha256>"
+    yolo26s.pt: "<yolo26s.pt-sha256>"
+    yolo26n.pt: "<yolo26n.pt-sha256>"
+
+evaluation:
+  manifests: [bdd_test, bdd_real_fog_test, synthetic_rain_fog_test, synthetic_snow_fog_test]
+  optional_manifests: [acdc_fog_test]         # evaluated when the data release built it
+  ood_manifest: undefined_weather_ood_test    # separate table; never averaged with per-weather results
+  report_separately: [bdd_benign, bdd_rain, bdd_fog, bdd_snow, bdd_real_fog, acdc_fog, synthetic_rain_fog,
+                      synthetic_snow_fog, undefined_ood]
+
+metrics:
+  detection: [mAP50, mAP50_95, precision, recall, per_weather_recall]
+  efficiency: [params, model_size_mb, latency_ms, fps, peak_inference_memory_mb]
+  weather_net: [per_label_precision, per_label_recall, per_label_f1, per_label_auroc, per_label_ap, ece, brier,
+                single_condition_confusion, mixed_exact_match, mixed_subset_accuracy]
+  gate: [mean_alpha_per_teacher, per_weather_mean_alpha, mean_lambda_kd_per_weather, selection_histogram, entropy, collapse_fraction]
+  evaluator: wkd_data.metrics (COCO-style, 101-point, IoU .50:.95, maxDets 100)
+  operating_point_score: 0.25
+
+model_selection: student_val_mAP50_95_only    # no test / OOD data for selection, calibration or tuning
+
+hardware_record:
+  fields: [python, platform, torch, cuda_version, gpu, packages]
+  benchmark: {batch: 1, warmup: 20, iters: 200, includes_postprocess: true, precision: fp32}
