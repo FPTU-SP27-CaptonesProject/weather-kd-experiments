@@ -2,7 +2,7 @@
 #   ./scripts/bootstrap_vast.sh --distill-handoff /workspace/handoffs/handoff-distill-v4.yaml
 #   ./scripts/run_real.sh --input-lock configs/input.local.yaml --plan core
 handoffs:
-  data: /workspace/handoffs/handoff-data-v4.yaml
+  data: ../handoffs/handoff-data-v4.yaml
   teachers: /workspace/handoffs/handoff-teachers-v4.yaml
   weather: /workspace/handoffs/handoff-weather-v4.yaml
   distill: /workspace/handoffs/handoff-distill-v4.yaml    # pins code.distill_commit

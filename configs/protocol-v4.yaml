@@ -53,7 +53,8 @@ teacher_data:
   quota: equal_min_available
 
 fog:
-  recipe_version: depth-fog-v1
+  recipe_version: depth-fog-v2                # v2: segmented sky -> t = 0, grey atmospheric light
+  sky_model: nvidia/segformer-b2-finetuned-cityscapes-1024-1024   # Cityscapes "sky" class
   model: depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
   model_revision: "<depth-model-commit-sha>"
   visibility_bins_m: {light: [250, 400], medium: [120, 250], dense: [60, 120]}
