@@ -134,3 +134,47 @@ def test_aggregate_refuses_incomplete_matrix(tmp_path):
 def test_external_baselines_are_declared_not_runnable():
     xb = CFG["external_baselines"]
     assert set(xb) == {"X1", "X2", "X3"} and all(v["status"] == "not_runnable" for v in xb.values())
+
+
+# ------------------------------------------------------------------ protocol v6 (data-v6)
+CFG6 = load_yaml(CONFIGS / "experiment-v6.yaml")
+PROTO6 = load_yaml(CONFIGS / "protocol-v6.yaml")
+
+
+def test_v6_matrix_no_e0_no_f_runs_box_fog():
+    runs = {r.run_id: r for r in expand(copy.deepcopy(CFG6), "runs")}
+    exps = {r.exp_id for r in runs.values()}
+    assert exps == {"E1", "E2", "E3", "E4", "E5", "E6", "N0", "N2", "N5"}
+    assert all(r.cfg["distill"]["fog_variant"] == "box_depth" and r.cfg["manifests"]["train"] == "student_train"
+               for r in runs.values())
+    assert {r.run_id for r in runs.values() if r.group == "repeat"} == {
+        f"{e}_s{s}" for e in ("E1", "E2", "E5") for s in (2028, 2029)}
+
+
+def test_v6_mixed_weather_false_refused():
+    cfg = copy.deepcopy(CFG6)
+    cfg["experiments"]["baselines"]["E0"] = {"mode": "none", "mixed_weather": False}
+    with pytest.raises(FairnessError):
+        expand(cfg, "runs")
+
+
+def test_v6_ood_and_protocol_match():
+    ev = CFG6["evaluation"]
+    assert ev["ood_manifest"] == PROTO6["evaluation"]["ood_manifest"] == "test_bdd_undefined"
+    assert ev["manifests"] == PROTO6["evaluation"]["manifests"]
+    assert PROTO6["baselines"] == CFG6["experiments"]["baselines"]
+    assert PROTO6["capacity_ablation"] == CFG6["experiments"]["capacity_ablation"]
+    assert PROTO6.get("fog_ablation") is None and CFG6["experiments"].get("fog_ablation") is None
+    cfg = copy.deepcopy(CFG6)
+    cfg["evaluation"]["manifests"].append("test_bdd_undefined")
+    with pytest.raises(FairnessError):
+        expand(cfg, "runs")
+
+
+def test_v6_tables_from_config():
+    from wkd_experiments.pipeline import protocol_tables, table_keys
+
+    t = protocol_tables(CFG6)
+    assert list(t) == ["final_in_distribution_per_weather", "final_acdc_unseen_source", "final_compound_weather_real"]
+    assert ("test_fog", "all", "mAP50_95") in table_keys(CFG6)
+    assert "final_bdd_per_weather" in protocol_tables(CFG)   # v4 default unchanged

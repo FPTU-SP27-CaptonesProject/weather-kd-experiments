@@ -8,6 +8,23 @@ Vast.ai details: [docs/VASTAI.md](docs/VASTAI.md). Handoff contract: [docs/HANDO
 data-v4 ─ teachers (YOLO26l ×4) ─ WeatherNet ─ weather-kd-distill@<commit from handoff-distill> ──> [experiments] ──> tables, plots, students
 ```
 
+## 0. Protocol v6 (data-v6)
+
+`configs/protocol-v6.yaml` + `configs/experiment-v6.yaml` run the matrix on `releases/data-v6`
+(`data.profile: v6`): 2 classes (`Car`, `LargeVehicle`), real adverse-weather pools, box-aware synthetic fog.
+Teachers, student, KD, gate, seeds and metrics are unchanged from v4. Decisions (2026-12-18):
+
+- no synthetic mixed weather and one fog variant: **no E0 and no F0-F2**; E1 (no KD) is the baseline,
+  N0 = no KD on YOLO26n; repeated seeds on E1 / E2 / E5;
+- main table `final_in_distribution_per_weather` (`test_benign/rain/snow/fog`); reported separately:
+  `final_acdc_unseen_source` (`test_acdc_*`), `final_compound_weather_real` (90 imgs, reference only) and
+  `final_ood.csv` (`test_bdd_undefined`, overall mAP only, evaluated last).
+
+`evaluation.tables`, `evaluation.plot_groups` and `evaluation.headline` in the experiment config replace the
+built-in v4 tables; `base.distill.fog_variant` (v6 `box_depth`) is the fog variant of every run.
+`validate_inputs.py` checks the release against the profile (`DataRelease.check_profile`) and skips the E0 / fog
+ablation checks when the matrix has no such runs. Smoke tests still run on the v4 fixture.
+
 ## 1. Purpose and scope
 
 Holds the immutable protocols: [configs/protocol-v4.yaml](configs/protocol-v4.yaml) is the **active**

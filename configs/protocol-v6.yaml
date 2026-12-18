@@ -1,0 +1,113 @@
+# Protocol v6 — data-v6 (2 classes, real adverse-weather pools, box-aware synthetic fog). Decisions 2026-12-18
+# (WAMTD hub journal): no synthetic mixed weather, no fog ablation F0-F2, E0 merged into E1; main table =
+# in-distribution test per pool; ACDC (unseen source), BDD undefined and real compound weather reported separately.
+# Teachers, student, KD, gate, seeds and metrics are unchanged from protocol v4. protocol-v1..v4.yaml are kept.
+protocol: weather-kd-protocol-v6
+supersedes: weather-kd-protocol-v4
+
+architecture:
+  teacher_family: ultralytics-yolo26
+  teacher_arch: yolo26l
+  student_family: ultralytics-yolo26
+  primary_student_arch: yolo26s
+  student_capacity_ablation_arch: yolo26n
+  input_resolution: 640                       # letterbox640-v1, pad 114
+  inference_protocol: yolo26-end2end-topk-v1  # one2one head, no NMS, top-k by max class score (teachers + students)
+
+teachers: [T_benign, T_rain, T_fog, T_snow]   # exactly four single-condition teachers, no universal teacher
+weather_labels: [benign, rain, fog, snow]     # WeatherNet multi-label order (BCEWithLogits, no undefined)
+class_map: car2-v1                            # Car, LargeVehicle (truck + bus; SODA Tram; STF LargeVehicle)
+
+datasets:
+  processed_repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed
+  target_release: data-v6
+  builder: "WAMTD hub tools/datasets (wkd_datasets.split, fogsynth, release_v6); release.json source_git_commit"
+  sources:
+    pools: [bdd100k, soda10m, stf, muses]     # train / val / in-distribution test
+    test_only: [acdc]                         # unseen source
+  splits: "group split (BDD image, STF drive, MUSES recording, SODA pHash cluster); test 15% per pool (fog 30%);
+    teacher:student 50:50; train:val 8:2; T_benign capped at 16k / 4k"
+  license_note: "BDD100K, ACDC, SODA10M, STF, MUSES: private repository only"
+
+weather_protocol:
+  pools: [benign, rain, fog, snow]
+  undefined: ood_test_only                    # test_bdd_undefined, overall mAP only, never selected on
+  compound_real: test_only                    # test_compound_weather_real (rain+fog / rain+snow, 90 imgs)
+
+split_policy:
+  partition_unit: group
+  partitions: [teacher_benign, teacher_rain, teacher_snow, teacher_fog, student]
+  teacher_student_disjoint: true
+  mixed_weather: none                         # no synthetic rain+fog / snow+fog in v6
+
+teacher_data:
+  T_benign: teacher_benign (16,000 train)
+  T_rain: teacher_rain
+  T_fog: "teacher_fog: real fog + box-aware synthetic fog of 3,500 clear surplus parents"
+  T_snow: teacher_snow
+  quota: real_pool_sizes                      # no equal quota (M2 balance check warns)
+
+fog:
+  recipe_version: box-fog-v1
+  model: depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
+  model_revision: "main (not pinned in the fog run)"
+  rule: "t_ref ~ U(0.15, 0.45) at the median depth of the smallest box (>= 64 px^2); visibility clipped to [30, 600] m"
+  synthetic_split: {teacher: 3500, student: 3500}   # train only; val and test are real images
+  ablation_variants: []                       # no F runs in v6
+
+gate:
+  routing: soft_only                          # alpha = softmax over the four teachers, never a hard selection
+  alpha_teachers: [T_benign, T_rain, T_fog, T_snow]
+  inputs: [p_weather, teacher_reliability]    # both stop-gradient (cached)
+  lambda_kd: sigmoid                          # L = L_det + w * lambda_kd * sum_k alpha_k L_KD,k
+  supervision: teacher_utility                # alpha: KL to softmax(u/tau); lambda_kd: BCE to max_k u_k
+  trainable: [student, gate]                  # teachers and WeatherNet frozen
+
+student_augmentation: [hflip]                 # applied identically to GT and cached teacher boxes
+
+baselines:                                    # primary matrix, YOLO26s (E0 merged into E1: no mixed weather)
+  E1: none                                    # no KD
+  E2: equal                                   # equal 4-teacher KD
+  E3: weather                                 # weather-only gate
+  E4: reliability                             # reliability-only gate
+  E5: combined                                # weather + reliability gate (main method)
+  E6: oracle                                  # oracle weather (manifest multi-hot) + reliability
+diagnostic: [E6]                              # never reported as the headline result
+capacity_ablation:                            # YOLO26n
+  N0: none                                    # no KD (YOLO26n), = capacity ablation of E1
+  N2: equal
+  N5: combined
+
+seeds:
+  screening: [2027]
+  repeat_experiments: [E1, E2, E5]
+  repeat_seeds: [2027, 2028, 2029]
+
+pinned_versions:
+  ultralytics: 8.4.228
+  pretrained_weights_sha256:
+    yolo26l.pt: "<yolo26l.pt-sha256>"
+    yolo26s.pt: "<yolo26s.pt-sha256>"
+    yolo26n.pt: "<yolo26n.pt-sha256>"
+
+evaluation:
+  manifests: [test_benign, test_rain, test_snow, test_fog,            # main table (in-distribution)
+              test_acdc_fog, test_acdc_night, test_acdc_rain, test_acdc_snow, test_compound_weather_real]
+  optional_manifests: []
+  ood_manifest: test_bdd_undefined            # separate table (overall mAP only); never averaged with per-weather results
+  report_separately: [in_distribution_per_weather, acdc_unseen_source, compound_weather_real, bdd_undefined]
+
+metrics:
+  detection: [mAP50, mAP50_95, precision, recall, per_weather_recall]
+  efficiency: [params, model_size_mb, latency_ms, fps, peak_inference_memory_mb]
+  weather_net: [per_label_precision, per_label_recall, per_label_f1, per_label_auroc, per_label_ap, ece, brier,
+                single_condition_confusion, mixed_exact_match, mixed_subset_accuracy]
+  gate: [mean_alpha_per_teacher, per_weather_mean_alpha, mean_lambda_kd_per_weather, selection_histogram, entropy, collapse_fraction]
+  evaluator: wkd_data.metrics (COCO-style, 101-point, IoU .50:.95, maxDets 100)
+  operating_point_score: 0.25
+
+model_selection: student_val_mAP50_95_only    # no test / OOD data for selection, calibration or tuning
+
+hardware_record:
+  fields: [python, platform, torch, cuda_version, gpu, packages]
+  benchmark: {batch: 1, warmup: 20, iters: 200, includes_postprocess: true, precision: fp32}
