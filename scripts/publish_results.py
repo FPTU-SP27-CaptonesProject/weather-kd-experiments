@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from wkd_data.handoff import HANDOFF_NAME, publish_handoff
+from wkd_data.handoff import handoff_name, publish_handoff
 from wkd_data.hub import upload_folder
 from wkd_data.utils import write_json
 from wkd_experiments.cli import parse
@@ -54,7 +54,7 @@ def main() -> int:
     write_json(out_dir(cfg) / "upload_receipt.json", {"students": a, "results": b})
     print(f"students: {a['repo_id']}@{a['revision']}  results: {b['repo_id']}@{b['revision']}")
     if not cfg["dry_run"]:
-        out = cfg["_args"].get("handoff_out") or out_dir(cfg) / HANDOFF_NAME.format(kind="experiments")
+        out = cfg["_args"].get("handoff_out") or out_dir(cfg) / handoff_name("experiments", cfg["data"].get("profile", "v4"))
         h = publish_handoff("experiments", res, b, cfg,
                             ["release.json", "final_*.csv", "metrics_*.csv", "matrix_status.json", "runtime.json"],
                             out, extra={"students": {"repo_id": a["repo_id"], "revision": a["revision"],
