@@ -23,9 +23,11 @@ from wkd_data.config import deep_merge
 from wkd_data.utils import sha256_obj
 
 FOG_VARIANT_MANIFESTS = {"depth": "student_train", "random": "student_train_fog_random",
-                         "none": "student_train_fog_none"}
+                         "none": "student_train_fog_none",
+                         "box_depth": "student_train"}   # data-v6: box-aware fog is the only variant (no F runs)
 NOMIX_MANIFEST = "student_train_nomix"
-OOD_MANIFEST = "undefined_weather_ood_test"
+OOD_MANIFEST = "undefined_weather_ood_test"               # v4
+OOD_MANIFESTS = (OOD_MANIFEST, "test_bdd_undefined")      # v4, v6: no trusted weather label, evaluated last
 DIAGNOSTIC_MODES = {"oracle"}
 
 # keys allowed to differ between any two runs, and the extra keys each ablation group may vary
@@ -46,10 +48,17 @@ class FairnessError(ValueError):
 def train_manifest(fog_variant: str = "depth", mixed_weather: bool = True) -> str:
     """Same rule as ``wkd_distill.data.train_manifest_for`` (kept here so the matrix can be checked offline)."""
     if not mixed_weather:
+        if fog_variant == "box_depth":
+            raise FairnessError("data-v6 has no synthetic mixed weather: E0 is merged into E1 (mixed_weather must be true)")
         if fog_variant != "depth":
             raise FairnessError("mixed_weather=false (E0) is only defined for fog_variant=depth")
         return NOMIX_MANIFEST
     return FOG_VARIANT_MANIFESTS[fog_variant]
+
+
+def base_fog_variant(exp_cfg: dict | None) -> str:
+    """Offline fog variant of every non-F run: ``base.distill.fog_variant`` (v4 ``depth``, v6 ``box_depth``)."""
+    return str(((exp_cfg or {}).get("base") or {}).get("distill", {}).get("fog_variant", "depth"))
 
 
 def spec(value) -> tuple[str, bool]:
@@ -121,16 +130,17 @@ def expand(exp_cfg: dict, runs_dir: str) -> list[Run]:
         runs[run_id] = Run(run_id, exp_id, mode, fog, seed, group, st["arch"], mixed, cfg=cfg)
 
     base = e["baselines"]
+    fog0 = base_fog_variant(exp_cfg)
     diagnostic = set(e.get("diagnostic", []))
     for seed in e["seeds"]:
         for exp_id, value in base.items():
-            add(exp_id, value, "depth", seed, "diagnostic" if exp_id in diagnostic else "baseline")
+            add(exp_id, value, fog0, seed, "diagnostic" if exp_id in diagnostic else "baseline")
     for exp_id in e.get("repeat_key_experiments", []):
         for seed in e.get("repeat_seeds", []):
-            add(exp_id, base[exp_id], "depth", seed, "repeat")
+            add(exp_id, base[exp_id], fog0, seed, "repeat")
     for exp_id, value in (e.get("capacity_ablation") or {}).items():
         for seed in e["seeds"]:
-            add(exp_id, value, "depth", seed, "capacity_ablation")
+            add(exp_id, value, fog0, seed, "capacity_ablation")
     for exp_id, fog in (e.get("fog_ablation") or {}).items():
         add(exp_id, e.get("fog_ablation_mode", "none"), fog, int(e["seeds"][0]), "fog_ablation")
 
@@ -169,6 +179,7 @@ def check_fairness(runs: list[Run], exp_cfg: dict | None = None) -> None:
     if not runs:
         return
     errs = []
+    fog0 = base_fog_variant(exp_cfg)
     for r in runs:
         d = r.cfg["distill"]
         size = arch_size(r.cfg["student"]["arch"])
@@ -176,7 +187,7 @@ def check_fairness(runs: list[Run], exp_cfg: dict | None = None) -> None:
             errs.append(f"{r.run_id}: primary-matrix runs must use YOLO26s, got {r.cfg['student']['arch']}")
         if r.exp_id.startswith("N") and size != "n":
             errs.append(f"{r.run_id}: capacity-ablation runs must use YOLO26n, got {r.cfg['student']['arch']}")
-        if r.group != "fog_ablation" and d.get("fog_variant", "depth") != "depth":
+        if r.group != "fog_ablation" and d.get("fog_variant", "depth") != fog0:
             errs.append(f"{r.run_id}: only F runs may change the offline fog variant")
         if d.get("mode") == "single" or "single_teacher" in d:
             errs.append(f"{r.run_id}: hard teacher selection is not part of protocol v4")
@@ -207,9 +218,10 @@ def check_fairness(runs: list[Run], exp_cfg: dict | None = None) -> None:
                         f"{sorted('.'.join(k) for k in diff)}")
     if exp_cfg is not None:
         ev = exp_cfg.get("evaluation", {})
-        if OOD_MANIFEST in ev.get("manifests", []) + ev.get("optional_manifests", []) + \
-                ev.get("gate_analysis_manifests", []):
-            errs.append(f"{OOD_MANIFEST} must only be evaluated last, via evaluation.ood_manifest")
+        used = ev.get("manifests", []) + ev.get("optional_manifests", []) + ev.get("gate_analysis_manifests", [])
+        for ood in OOD_MANIFESTS:
+            if ood in used:
+                errs.append(f"{ood} must only be evaluated last, via evaluation.ood_manifest")
         ex = exp_cfg.get("experiments", {})
         for exp_id in ex.get("diagnostic", []):
             if spec(ex["baselines"].get(exp_id, "none"))[0] not in DIAGNOSTIC_MODES:

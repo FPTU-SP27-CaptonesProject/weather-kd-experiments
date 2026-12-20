@@ -22,7 +22,7 @@ from wkd_data.reader import DataRelease
 from wkd_data.release import build_release, installed_vcs_commit, runtime_info, write_release
 from wkd_data.utils import iter_jsonl, read_json, sha256_obj, write_json
 
-from .matrix import OOD_MANIFEST, Run, describe, expand
+from .matrix import OOD_MANIFESTS, Run, describe, expand
 
 LOG = logging.getLogger("wkd.experiments")
 
@@ -205,8 +205,9 @@ def evaluate_all(cfg: dict) -> dict:
     per_weather, gate_rows, eff_rows = [], [], []
     bench_done: dict[str, dict] = {}
     runs = runs_of(cfg)
-    if OOD_MANIFEST in ecfg["manifests"] + ecfg.get("optional_manifests", []):
-        raise ValueError(f"{OOD_MANIFEST} is evaluated separately (evaluation.ood_manifest), never with the main protocols")
+    for ood in OOD_MANIFESTS:
+        if ood in ecfg["manifests"] + ecfg.get("optional_manifests", []):
+            raise ValueError(f"{ood} is evaluated separately (evaluation.ood_manifest), never with the main protocols")
     eval_manifests = list(ecfg["manifests"]) + [m for m in ecfg.get("optional_manifests", []) if rel.has_manifest(m)]
     skipped = [m for m in ecfg.get("optional_manifests", []) if m not in eval_manifests]
     if skipped:
@@ -305,7 +306,19 @@ PROTOCOL_TABLES = {
     "final_real_fog": [("bdd_real_fog_test", "all", DET), ("acdc_fog_test", "all", DET)],
     "final_synthetic_mixed": [("synthetic_rain_fog_test", "all", DET), ("synthetic_snow_fog_test", "all", DET)],
 }
-KEY = [(man, sub, met) for keys in PROTOCOL_TABLES.values() for man, sub, mets in keys for met in mets]
+HEADLINE = "bdd_test/all/mAP50_95"
+
+
+def protocol_tables(cfg: dict) -> dict:
+    """``evaluation.tables`` ({table: [[manifest, subset, [metrics]?], ...]}) or the v4 tables above."""
+    t = (cfg.get("evaluation") or {}).get("tables")
+    if not t:
+        return PROTOCOL_TABLES
+    return {name: [(e[0], e[1], tuple(e[2]) if len(e) > 2 else DET) for e in rows] for name, rows in t.items()}
+
+
+def table_keys(cfg: dict) -> list[tuple]:
+    return [(man, sub, met) for keys in protocol_tables(cfg).values() for man, sub, mets in keys for met in mets]
 
 
 def _f(x):
@@ -350,7 +363,7 @@ def final_table(cfg: dict, allow_partial: bool = False) -> list[dict]:
             continue
         rec = {"exp_id": exp_id, "method": modes[exp_id], "diagnostic": exp_id in diagnostic,
                "student_arch": rows[0].get("student_arch"), "n_seeds": len(seeds), "seeds": " ".join(seeds)}
-        for man, sub, met in KEY:
+        for man, sub, met in table_keys(cfg):
             if (man, sub) not in present:
                 continue
             vals = [_f(r[met]) for r in rows if r["manifest"] == man and r["subset"] == sub]
@@ -366,7 +379,7 @@ def final_table(cfg: dict, allow_partial: bool = False) -> list[dict]:
         out.append(rec)
     write_csv(res / "final_comparison.csv", out or [{"note": "no runs evaluated"}])
     head = ("exp_id", "method", "diagnostic", "student_arch", "n_seeds")
-    for table, keys in PROTOCOL_TABLES.items():
+    for table, keys in protocol_tables(cfg).items():
         cols = [_col(m, s_, met) + suf for m, s_, mets in keys if (m, s_) in present for met in mets
                 for suf in ("_mean", "_std")]
         rows_t = [{k: r.get(k) for k in head + tuple(cols)} for r in out]
@@ -407,6 +420,8 @@ def make_plots(cfg: dict) -> list[str]:
               ("bdd_test/snow/recall", "snow recall"), ("bdd_real_fog_test/all/mAP50", "real fog mAP50"),
               ("acdc_fog_test/all/mAP50", "ACDC fog mAP50"), ("synthetic_rain_fog_test/all/mAP50", "syn rain+fog mAP50"),
               ("synthetic_snow_fog_test/all/mAP50", "syn snow+fog mAP50")]
+    if (cfg.get("evaluation") or {}).get("plot_groups"):
+        groups = [tuple(g) for g in cfg["evaluation"]["plot_groups"]]
     groups = [g for g in groups if any(g[0] + "_mean" in r for r in final)]
     fig, ax = plt.subplots(figsize=(12, 4.5))
     width = 0.8 / max(1, len(base_ids))
@@ -453,14 +468,15 @@ def make_plots(cfg: dict) -> list[str]:
         plt.close(fig)
         written.append(name)
     # 3. accuracy vs latency (deployable students only)
+    headline = (cfg.get("evaluation") or {}).get("headline", HEADLINE)
     fig, ax = plt.subplots(figsize=(5, 4))
     for r in final:
-        x, y = _f(r.get("latency_ms")), _f(r.get("bdd_test/all/mAP50_95_mean"))
+        x, y = _f(r.get("latency_ms")), _f(r.get(headline + "_mean"))
         if x is not None and y is not None:
             ax.scatter(x, y)
             ax.annotate(r["exp_id"], (x, y), fontsize=8)
     ax.set_xlabel("latency (ms, batch 1, student only)")
-    ax.set_ylabel("BDD test mAP50-95")
+    ax.set_ylabel(headline)
     ax.set_title("Accuracy vs latency")
     fig.tight_layout()
     fig.savefig(pdir / "accuracy_vs_latency.png", dpi=150)
@@ -477,13 +493,11 @@ def write_experiment_release(cfg: dict) -> dict:
                "repo_type": "model", "path": m.get("teachers_path")},
               {"repo_id": m.get("weather_repo_id") or m.get("weather_local_dir"), "revision": m.get("weather_revision"),
                "repo_type": "model", "path": m.get("weather_path")}]
-    from wkd_data.constants import PROTOCOL_VERSION
-
     release = build_release("experiment", cfg.get("project", "weather-kd-v4"), inputs, config_sha256(_clean(cfg)),
                             int(cfg["seed"]), source_dir=Path(__file__).parent,
                             extra={"distill_code_commit": installed_vcs_commit("weather-kd-distill"),
                                    "distill_code_declared": (cfg.get("code") or {}).get("distill_commit"),
-                                   "protocol": PROTOCOL_VERSION, "protocol_file": cfg["protocol"],
+                                   "protocol": rel.release.get("protocol"), "protocol_file": cfg["protocol"],
                                    "runs": [r.run_id for r in runs_of(cfg)],
                                    "student_archs": sorted({r.student_arch for r in runs_of(cfg)}),
                                    "smoke": bool(cfg.get("smoke"))})
